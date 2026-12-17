@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cqlib-algorithms"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Composable quantum algorithm components for Cqlib."
 readme = "README.md"
 license = "Apache-2.0"
@@ -17,11 +17,16 @@ dependencies = [
 ]
 
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Scientific/Engineering :: Physics",
 ]
+
+[project.urls]
+Repository = "https://github.com/cq-lib/cqlib-algorithms"
+Issues = "https://github.com/cq-lib/cqlib-algorithms/issues"
+Documentation = "https://github.com/cq-lib/cqlib-algorithms/tree/main/docs"
 
 [project.optional-dependencies]
 chemistry = ["pyscf>=2.6,<3"]

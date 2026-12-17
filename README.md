@@ -8,10 +8,19 @@
 学习、误差缓解及领域问题求解提供一致的开发和执行基础。
 
 当前版本仍在持续迭代。已经实现的公共能力及其适用边界以
-[能力清单](docs/capabilities.md)为准；参数、返回值和异常以源码 docstring 为准，
-具体使用方法见[用户指南](docs/index.md#用户指南)。
+[能力清单](https://github.com/cq-lib/cqlib-algorithms/blob/main/docs/capabilities.md)为准；参数、返回值和异常以源码 docstring 为准，
+具体使用方法见[用户指南](https://github.com/cq-lib/cqlib-algorithms/blob/main/docs/index.md#用户指南)。
 
 ## 安装
+
+从 PyPI 安装当前发布版本：
+
+```bash
+python -m pip install cqlib-algorithms==0.1.0
+```
+
+安装后的 Python 导入名是 `cqlib_algorithms`。
+以下源码安装步骤用于检出仓库并运行开发检查。
 
 环境要求以 `pyproject.toml` 为准：Python 3.11 及以上，
 `cqlib>=2.0.0b7,<2.1`，`numpy>=2.1.0`，`scipy>=1.14,<2`。当前代码已在
@@ -96,11 +105,11 @@ print([(result.is_constant, result.zero_count) for result in results])
 
 ## 文档
 
-- [文档首页](docs/index.md)：按学习、使用和开发任务进入文档。
-- [快速入门](docs/getting-started.md)：安装、首个算法和组件替换。
-- [能力清单](docs/capabilities.md)：当前已经实现的协议、组件和算法。
-- [用户指南](docs/user-guide/)：算法与组件的使用方法、结果解释和适用边界。
-- [开发规范](docs/development.md)：扩展规则、辅助函数归属、测试和文档要求。
+- [文档首页](https://github.com/cq-lib/cqlib-algorithms/blob/main/docs/index.md)：按学习、使用和开发任务进入文档。
+- [快速入门](https://github.com/cq-lib/cqlib-algorithms/blob/main/docs/getting-started.md)：安装、首个算法和组件替换。
+- [能力清单](https://github.com/cq-lib/cqlib-algorithms/blob/main/docs/capabilities.md)：当前已经实现的协议、组件和算法。
+- [用户指南](https://github.com/cq-lib/cqlib-algorithms/tree/main/docs/user-guide)：算法与组件的使用方法、结果解释和适用边界。
+- [开发规范](https://github.com/cq-lib/cqlib-algorithms/blob/main/docs/development.md)：扩展规则、辅助函数归属、测试和文档要求。
 
 ## 开发检查
 
@@ -114,5 +123,5 @@ uv run --no-sync ruff format --check .
 uv run --no-sync python -m build
 ```
 
-贡献前请阅读[开发规范](docs/development.md)。项目采用 Apache-2.0 许可证，见
-[LICENSE.txt](LICENSE.txt)。
+贡献前请阅读[开发规范](https://github.com/cq-lib/cqlib-algorithms/blob/main/docs/development.md)。项目采用 Apache-2.0 许可证，见
+[LICENSE.txt](https://github.com/cq-lib/cqlib-algorithms/blob/main/LICENSE.txt)。
