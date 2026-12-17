@@ -122,6 +122,27 @@ REM、T-REx 和经典阴影使用底层采样结果生成期望值估计。`as_e
 
 ## 已有线路与批次
 
+T-REx 对每个 Z 型 Pauli 项分别求数据期望与校准期望的随机化均值，再相除，
+最后按 Hamiltonian 系数求和。校准线路保留数据线路的量子比特标签及顺序。
+每个 Pauli 项使用自身支撑上的校准衰减因子，因此支持相关读出噪声。
+数据与校准需要对应同一稳定读出通道，校准初态应为全零态。
+每次随机化等权，shots 表示每条线路的次数，固定 shots 时总预算为
+`2 * num_randomizations * shots`。
+
+直接调用 `combine_results()` 时，twirl 表中每个元素必须是整数 0 或 1，
+支持 Python 整数、布尔值和 NumPy 整数。浮点数和字符串会被拒绝。
+不同随机化的 shots 不同时，仍先分别归一化各次计数，再等权平均。
+对于 R 次随机化、K 个 Pauli 项、n 个量子比特和每条线路最多 M 个非零计数项，
+经典奇偶处理的工作量为 O(R K M n)，分布存储为 O(R M n)。
+这些估计不包含线路构造与后端执行，也无需构造稠密读出矩阵。
+
+校准均值绝对值不超过 `max(1e-10, sqrt(sum(1/n_i))/R)` 时抛出
+`ValueError`，其中 `n_i` 是第 i 条校准线路的 shots，R 是随机化次数。
+此阈值使用独立校准 shots 下标准误差的保守上界，仅用于识别不可分辨的分母，
+并不涵盖随机 twirl 的全部不确定度。有限随机化与有限 shots 仍可能造成估计偏差。
+T-REx 暂未提供比值方差，结果的 `variance` 保持 `None`。
+Core 的浮点数回调使用 `NaN` 传递未知方差，转回本库结果时恢复为 `None`。
+
 `run(preparation_or_circuit, observable, ...)` 和十三种 `execute_with_*` 均接收
 `StatePreparation` 或 `Circuit`。`prefix` 用于构建组件，不重命名已有线路的符号。
 `estimate(requests)` 与 `sample(requests)` 分别执行期望值和采样批次。

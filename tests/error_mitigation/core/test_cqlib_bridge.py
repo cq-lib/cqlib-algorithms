@@ -56,6 +56,12 @@ def test_pair_to_result_maps_mean_and_variance() -> None:
     assert result.variance == pytest.approx(0.02)
 
 
+def test_pair_to_result_preserves_unknown_variance() -> None:
+    result = pair_to_result((0.7, float("nan")))
+    assert result.expectation == 0.7
+    assert result.variance is None
+
+
 def test_pair_to_result_rejects_a_non_pair() -> None:
     with pytest.raises(TypeError):
         pair_to_result(0.5)  # type: ignore[arg-type]

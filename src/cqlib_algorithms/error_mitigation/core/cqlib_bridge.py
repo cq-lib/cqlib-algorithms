@@ -22,6 +22,8 @@ caching, and variance propagation stay inside one result type.
 
 from __future__ import annotations
 
+from math import isnan
+
 from cqlib import Circuit
 
 # cqlib's estimator contract and this library's Estimator protocol share a
@@ -48,6 +50,8 @@ def make_cqlib_estimator(
     ``None`` the observable cqlib passes in is forwarded instead. The shot
     count cqlib passes in is always ignored in favour of ``shots``. Every call
     inherits the executor's caching and request validation behaviour.
+    Unknown variance is represented by NaN in the float-only Core callback.
+    Consumers must preserve this uncertainty or explicitly reject it.
 
     Args:
         executor: Executor supplying the expectation-value backend.
@@ -80,7 +84,10 @@ def make_cqlib_estimator(
             circuit=circuit, observable=chosen, shots=shots, seed=seed
         )
         result = executor.estimate([request])[0]
-        return (result.expectation, result.variance or 0.0)
+        # Core requires a float pair. NaN preserves unknown uncertainty while
+        # allowing consumers that only use the mean to proceed.
+        variance = float("nan") if result.variance is None else result.variance
+        return result.expectation, variance
 
     return callback
 
@@ -101,8 +108,10 @@ def pair_to_result(pair: tuple[float, float]) -> EstimatorResult:
 
     Raises:
         TypeError: If a member of ``pair`` is not a real number.
-        ValueError: If a member of ``pair`` is non-finite or the variance is negative.
+        ValueError: If the mean is non-finite or the variance is infinite or negative.
 
     """
     mean, variance = pair
-    return EstimatorResult(expectation=mean, variance=variance)
+    return EstimatorResult(
+        expectation=mean, variance=None if isnan(variance) else variance
+    )

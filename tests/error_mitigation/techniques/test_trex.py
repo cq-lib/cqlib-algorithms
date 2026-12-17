@@ -19,10 +19,10 @@ from functools import reduce
 
 import numpy as np
 import pytest
-from cqlib import Circuit
+from cqlib import Circuit, Qubit
 from cqlib.circuit import StandardGate
 from cqlib.device import ExecutionResult
-from cqlib.qis import PauliString
+from cqlib.qis import Hamiltonian, PauliString
 
 from cqlib_algorithms.error_mitigation.core import QemExecutor
 from cqlib_algorithms.error_mitigation.techniques.trex import (
@@ -207,7 +207,8 @@ def test_the_reconstruction_recovers_the_ideal_value_under_a_known_confusion() -
 
     # Symmetric bit-flip readout scales the ideal value <ZZ> = 1 by
     # (1 - 2 p)^2, and dividing by the twirled calibration eigenvalue must
-    # remove exactly that factor.
+    # remove exactly that factor. Equal calibration means cannot expose the
+    # difference between a ratio of averages and an average of ratios.
     assert mitigated == pytest.approx(1.0, abs=0.03)
     assert raw == pytest.approx((1.0 - 2.0 * p0) ** 2, abs=0.02)
     assert abs(mitigated - 1.0) < abs(raw - 1.0)
@@ -317,3 +318,184 @@ def test_the_twirl_is_symmetric_across_the_x_and_y_axes(
     # drives the same recombination either way; |10> has <ZZ> = -1.
     assert estimates[0] == pytest.approx(-1.0, abs=_ATOL)
     assert estimates[1] == pytest.approx(estimates[0], abs=_ATOL)
+
+
+def test_asymmetric_readout_averages_before_dividing() -> None:
+    results = [
+        ExecutionResult.from_counts("data0", [0], 100, 1, {"0": 20, "1": 80}),
+        ExecutionResult.from_counts("data1", [0], 100, 1, {"0": 95, "1": 5}),
+        ExecutionResult.from_counts("cal0", [0], 100, 1, {"0": 95, "1": 5}),
+        ExecutionResult.from_counts("cal1", [0], 100, 1, {"0": 20, "1": 80}),
+    ]
+    assert combine_results(
+        results, [[0], [1]], observable=PauliString.from_str("Z")
+    ) == pytest.approx(-1.0, abs=_ATOL)
+
+
+@pytest.mark.parametrize("zeros", [50, 51])
+def test_unresolved_calibration_is_rejected(zeros: int) -> None:
+    data = ExecutionResult.from_counts("data", [0], 100, 1, {"0": 100})
+    calibration = ExecutionResult.from_counts(
+        "cal", [0], 100, 1, {"0": zeros, "1": 100 - zeros}
+    )
+    with pytest.raises(ValueError, match="Unresolved T-REx calibration"):
+        combine_results(
+            [data, calibration], [[0]], observable=PauliString.from_str("Z")
+        )
+
+
+def test_calibration_preserves_physical_register() -> None:
+    circuit = Circuit.from_operations([Qubit(7), Qubit(3)], [])
+    circuits = _build_circuits(circuit, [[1, 0], [0, 1]], StandardGate.X)
+    assert all(list(item.qubits) == list(circuit.qubits) for item in circuits)
+    for index in range(2):
+        assert circuits[index].operations == circuits[index + 2].operations
+
+
+@pytest.mark.parametrize(
+    "calibration_counts, expected",
+    [
+        ({"0": 100}, 1.0),
+        ({"1": 100}, -1.0),
+    ],
+)
+def test_single_zero_calibration_draw_can_be_resolved_after_averaging(
+    calibration_counts: dict[str, int], expected: float
+) -> None:
+    data = ExecutionResult.from_counts("data", [0], 100, 1, {"0": 75, "1": 25})
+    zero = ExecutionResult.from_counts("zero", [0], 100, 1, {"0": 50, "1": 50})
+    resolved = ExecutionResult.from_counts("cal", [0], 100, 1, calibration_counts)
+    assert combine_results(
+        [data, data, zero, resolved], [[0], [0]], observable=PauliString.from_str("Z")
+    ) == pytest.approx(expected)
+
+
+def test_identity_needs_no_calibration_resolution() -> None:
+    result = ExecutionResult.from_counts("one-shot", [0], 1, 1, {"0": 1})
+    assert (
+        combine_results([result, result], [[0]], observable=PauliString.from_str("I"))
+        == 1.0
+    )
+
+
+def test_trex_callback_preserves_unknown_variance(exact_executor: QemExecutor) -> None:
+    from math import isnan
+
+    from cqlib.qis import Hamiltonian
+
+    from cqlib_algorithms.error_mitigation.core import (
+        make_cqlib_estimator,
+        pair_to_result,
+    )
+    from cqlib_algorithms.error_mitigation.techniques.trex import trex_executor
+
+    executor = trex_executor(exact_executor, shots=100, num_randomizations=4, seed=7)
+    callback = make_cqlib_estimator(
+        executor, Hamiltonian.from_pauli(PauliString.from_str("Z"))
+    )
+    mean, variance = callback(Circuit(1), None, None)
+    assert mean == pytest.approx(1.0)
+    assert isnan(variance)
+    assert pair_to_result((mean, variance)).variance is None
+
+
+@pytest.mark.parametrize("bit", [-1, 2, np.int64(2)])
+def test_twirl_rejects_nonbinary_integers(bit: int) -> None:
+    result = ExecutionResult.from_counts("data", [0], 100, 1, {"0": 100})
+    with pytest.raises(ValueError, match="zero or one"):
+        combine_results([result, result], [[bit]], observable=PauliString.from_str("Z"))
+
+
+@pytest.mark.parametrize("bit", [0.5, 1.0, "1", None, float("nan")])
+def test_twirl_rejects_noninteger_entries(bit: object) -> None:
+    result = ExecutionResult.from_counts("data", [0], 100, 1, {"0": 100})
+    with pytest.raises(TypeError, match="integer"):
+        combine_results([result, result], [[bit]], observable=PauliString.from_str("Z"))
+
+
+@pytest.mark.parametrize("bit", [0, False, np.int64(0)])
+def test_twirl_accepts_binary_integer_types(bit: int) -> None:
+    result = ExecutionResult.from_counts("data", [0], 100, 1, {"0": 100})
+    assert (
+        combine_results([result, result], [[bit]], observable=PauliString.from_str("Z"))
+        == 1.0
+    )
+
+
+def test_unequal_shots_keep_equal_randomization_weights() -> None:
+    results = [
+        ExecutionResult.from_counts("d0", [0], 100, 1, {"0": 20, "1": 80}),
+        ExecutionResult.from_counts("d1", [0], 200, 1, {"0": 10, "1": 190}),
+        ExecutionResult.from_counts("c0", [0], 200, 1, {"0": 190, "1": 10}),
+        ExecutionResult.from_counts("c1", [0], 100, 1, {"0": 80, "1": 20}),
+    ]
+    assert combine_results(
+        results, [[0], [0]], observable=PauliString.from_str("Z")
+    ) == pytest.approx(-1.0, abs=_ATOL)
+
+
+def test_correlated_readout_calibrates_each_hamiltonian_term() -> None:
+    # Column-stochastic, asymmetric correlated noise; no tensor-product model.
+    channel = np.array(
+        [
+            [80, 5, 10, 15],
+            [5, 75, 10, 5],
+            [5, 10, 70, 10],
+            [10, 10, 10, 70],
+        ]
+    )
+    populations = np.array([10, 20, 30, 40])
+    data, calibration = [], []
+    twirls = [[mask & 1, (mask >> 1) & 1] for mask in range(4)]
+    for mask in range(4):
+        observed = channel @ populations[np.arange(4) ^ mask]
+        calibrated = channel[:, mask] * 100
+        for output, counts in ((data, observed), (calibration, calibrated)):
+            output.append(
+                ExecutionResult.from_counts(
+                    "correlated",
+                    [0, 1],
+                    10000,
+                    2,
+                    {
+                        format(index, "02b"): int(value)
+                        for index, value in enumerate(counts)
+                    },
+                )
+            )
+    observable = Hamiltonian.from_list(
+        [
+            (PauliString.from_str("ZI"), 2.0),
+            (PauliString.from_str("IZ"), -3.0),
+            (PauliString.from_str("ZZ"), 0.5),
+            (PauliString.from_str("II"), 0.25),
+        ]
+    )
+    # Independently evaluate diagonal matrices in computational-basis order.
+    diagonal = 2 * np.array([1, 1, -1, -1]) - 3 * np.array([1, -1, 1, -1])
+    diagonal = diagonal + 0.5 * np.array([1, -1, -1, 1]) + 0.25
+    expected = float(diagonal @ populations / 100)
+    assert combine_results(
+        data + calibration, twirls, observable=observable
+    ) == pytest.approx(expected, abs=_ATOL)
+
+
+def test_noncanonical_register_runs_through_sampler() -> None:
+    class RegisterSampler(Sampler):
+        def run(self, requests, /):
+            assert all(
+                tuple(request.qubits) == (Qubit(7), Qubit(3)) for request in requests
+            )
+            return StatevectorSampler().run(requests)
+
+    circuit = Circuit.from_operations([Qubit(7), Qubit(3)], [])
+    circuit.x(Qubit(7))
+    value = execute_with_trex(
+        circuit,
+        QemExecutor(sampler=RegisterSampler()),
+        PauliString.from_str("IZ"),
+        shots=100,
+        num_randomizations=4,
+        seed=13,
+    )
+    assert value == pytest.approx(-1.0, abs=_ATOL)

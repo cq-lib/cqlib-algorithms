@@ -14,16 +14,18 @@ r"""Twirled readout error extinction.
 
 TREX estimates the ideal expectation value of an observable without ever
 building a readout confusion matrix. Immediately before the measurement a
-random Pauli is applied on every qubit, and each recorded bit is flipped back
-classically, so that averaged over the twirl an asymmetric readout error
-becomes a symmetric single-parameter bit-flip. Calibration circuits prepare
-:math:`|0\cdots0\rangle`, receive the same twirl, and expose that parameter;
-dividing the twirled expectation value by the calibration eigenvalue removes
-the readout bias.
+random bit flip is selected for each qubit and undone on its recorded bit.
+Averaging over the twirls diagonalizes a stationary readout channel on
+Z parities. Calibration on the same qubits in the all-zero state estimates
+the attenuation of each parity, including under correlated readout noise.
 
-Because the correction is a per-qubit sign factor applied to sampled counts,
-the method never materialises a :math:`2^n \times 2^n` matrix, and its cost
-grows linearly in the qubit count and the shot count.
+Classical bit flips recover each Pauli parity; each Pauli term then uses its
+own calibration attenuation. No independent-qubit noise model is assumed.
+For R twirls, K Pauli terms, n qubits and at most M occupied count bins per
+circuit, classical parity processing takes O(R K M n) work and distribution
+storage takes O(R M n). Equal per-circuit shot counts S require 2 R S shots.
+These costs exclude circuit construction and backend execution. No dense
+readout matrix is constructed.
 
 :func:`construct_circuits` builds the twirled and calibration circuits and
 :func:`combine_results` turns their counts into the mitigated value; the two
@@ -39,6 +41,7 @@ References
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from math import sqrt
 
 import numpy as np
 from cqlib import Circuit
@@ -64,8 +67,7 @@ from .rem import _validate_z_diagonal
 # invisible from the Z-basis readout.
 _TWIRL_PAULI = StandardGate.X
 
-# Below this magnitude the calibration eigenvalue is dominated by shot noise,
-# so dividing by it would amplify noise instead of removing readout bias.
+# Numerical guard in addition to the finite-shot resolution check.
 _CALIBRATION_FLOOR = 1.0e-10
 
 
@@ -129,21 +131,24 @@ def combine_results(
 
     .. math::
 
-        \langle O \rangle = \sum_k c_k\, \frac{1}{R} \sum_{i=1}^{R}
-            \frac{f_k(D_1, s_i)}{f_k(D_0, s_i)},
+        \widehat{\langle O \rangle} = \sum_k c_k\,
+            \frac{\sum_{i=1}^{R} f_k(D_1, s_i)}{\sum_{i=1}^{R} f_k(D_0, s_i)},
 
     where :math:`R` is the number of randomizations, :math:`c_k` the
     coefficient of term :math:`k`, :math:`D_1` the twirled data circuit,
     :math:`D_0` the calibration circuit, and :math:`s_i` the Pauli draw of
-    randomization :math:`i`. The ratio is the readout eigenvalue the twirl
-    symmetrizes the error down to. The observable must be diagonal in the
-    :math:`Z` basis, the restriction every sampling surface imposes.
+    randomization :math:`i`. Each twirl has equal weight regardless of its
+    shot count. For independent calibration shots, the mean parity has a
+    conditional standard error bounded by :math:`\sqrt{\sum_i 1/n_i}/R`,
+    where :math:`n_i` is the calibration shot count for draw :math:`i`.
+    This guard measures shot resolution, not uncertainty across twirl draws.
 
     Args:
         results: Measured counts of the circuits returned by :func:`construct_circuits`,
             in that order: the ``R`` twirled results first, then the ``R``
             calibration results.
-        twirls: The ``R`` per-randomization bit tables, each holding one bit per
+        twirls: The ``R`` per-randomization bit tables, each holding an integer
+            zero or one per
             qubit, in the same order used to build the circuits.
         observable: Observable to estimate. It must be diagonal in the :math:`Z` basis,
             that is, a sum of :math:`Z` and identity products.
@@ -152,10 +157,13 @@ def combine_results(
         Mitigated expectation value.
 
     Raises:
-        TypeError: If an entry of ``results`` is not a :class:`cqlib.device.ExecutionResult`.
+        TypeError: If an entry of ``results`` is not a :class:`cqlib.device.ExecutionResult`,
+            or a twirl entry is not an integer (Python booleans are accepted).
         ValueError: If ``observable`` is not diagonal in the :math:`Z` basis, if ``twirls``
             is empty or a row has the wrong width, or if ``results`` does not hold
-            exactly two entries per twirl.
+            exactly two entries per twirl, a twirl entry is outside {0, 1},
+            or if a calibration mean is unresolved
+            at the shot resolution or numerical floor.
 
     """
     _validate_z_diagonal(observable)
@@ -188,6 +196,10 @@ def combine_results(
         for i in range(num_randomizations)
     ]
 
+    calibration_resolution = (
+        sqrt(sum(1.0 / result.shots for result in results[num_randomizations:]))
+        / num_randomizations
+    )
     total = 0.0j
     for pauli, coefficient in hamiltonian.terms:
         # The measurement carries the bare Pauli, so its expectation is the
@@ -197,25 +209,32 @@ def combine_results(
         bare.phase = Phase.plus()
         single = Hamiltonian.from_pauli(bare)
         scalar = complex(coefficient) * complex(pauli.phase.to_complex())
-        corrected = 0.0
-        for i in range(num_randomizations):
-            # The correction is a per-qubit sign ratio over sampled counts. No
-            # 2**n readout matrix is ever built or inverted here, so the cost of
-            # the recombination stays linear in the qubit count.
-            twirled = single.expectation_probs(
-                [(measurement, twirled_distributions[i])]
+        if scalar == 0:
+            continue
+        if bare.z_mask == 0:
+            total += scalar
+            continue
+        calibration_mean = (
+            sum(
+                single.expectation_probs([(measurement, distribution)])
+                for distribution in calibration_distributions
             )
-            calibration = single.expectation_probs(
-                [(measurement, calibration_distributions[i])]
+            / num_randomizations
+        )
+        threshold = max(_CALIBRATION_FLOOR, calibration_resolution)
+        if abs(calibration_mean) <= threshold:
+            raise ValueError(
+                f"Unresolved T-REx calibration for {bare}: "
+                f"|mean|={abs(calibration_mean):.6g}, threshold={threshold:.6g}."
             )
-            if abs(calibration) > _CALIBRATION_FLOOR:
-                corrected += twirled / calibration
-            else:
-                # A vanishing eigenvalue means the readout is nearly fully
-                # depolarized, where division amplifies shot noise; the raw
-                # twirled value is used as the more stable fallback.
-                corrected += twirled
-        total += scalar * corrected / num_randomizations
+        data_mean = (
+            sum(
+                single.expectation_probs([(measurement, distribution)])
+                for distribution in twirled_distributions
+            )
+            / num_randomizations
+        )
+        total += scalar * data_mean / calibration_mean
     return float(total.real)
 
 
@@ -415,9 +434,9 @@ def _build_circuits(
     twirled = [_apply_twirl(circuit, row, num_qubits, twirl_pauli) for row in twirls]
     # A calibration circuit is the same twirl applied to the all-zero state, so
     # the readout error can be read off without any state preparation.
+    zero_state = Circuit.from_operations(list(circuit.qubits), [])
     calibration = [
-        _apply_twirl(Circuit(num_qubits), row, num_qubits, twirl_pauli)
-        for row in twirls
+        _apply_twirl(zero_state, row, num_qubits, twirl_pauli) for row in twirls
     ]
     return [*twirled, *calibration]
 
@@ -518,6 +537,11 @@ def _validate_twirls(twirls: Sequence[Sequence[int]], num_qubits: int) -> None:
                 "every twirl row must hold one bit per qubit, so "
                 f"{num_qubits} bits, but got {len(row)}."
             )
+        for bit in row:
+            if not isinstance(bit, (int, np.integer)):
+                raise TypeError("twirl entries must be integer zeros or ones")
+            if bit not in (0, 1):
+                raise ValueError("twirl entries must be zero or one")
 
 
 def _validate_num_randomizations(num_randomizations: int, /) -> None:

@@ -57,7 +57,7 @@ from cqlib.qis import Hamiltonian, PauliString
 from ...protocols import Estimator, EstimatorRequest, EstimatorResult, spawn_seeds
 from ...protocols.state_preparation import StatePreparation
 from .._circuits import bind_request_circuit, build_estimator_request
-from ..core import QemExecutor, make_cqlib_estimator
+from ..core import QemExecutor, make_cqlib_estimator, pair_to_result
 
 
 def _as_hamiltonian(observable: Hamiltonian | PauliString, /) -> Hamiltonian:
@@ -351,8 +351,8 @@ class _VdEstimator(Estimator):
         )
         value = combine_results(
             [
-                EstimatorResult(numerator_mean, numerator_variance),
-                EstimatorResult(denominator_mean, denominator_variance),
+                pair_to_result((numerator_mean, numerator_variance)),
+                pair_to_result((denominator_mean, denominator_variance)),
             ]
         )
         return EstimatorResult(expectation=value)
